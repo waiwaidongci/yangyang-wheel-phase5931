@@ -41,6 +41,19 @@ PY
 | `recheck_radius_deg` | 15 | 5–60° 的整数，决定提案窗口半宽 |
 | `review_threshold_mm` | 0.70 | 0.10–5 mm，决定幅度达到多少时优先复测 |
 
+## 归档后轮组更正与模型回读
+
+历史训练测点完成归档后，训练侧关闭按测点读取原始读数的入口，也不反向读取冷归档。复测读数录错时，更正请求必须携带整只轮组的完整测点（或该轮组全部测点号对应的新复测值），系统以轮组为单位替换当前有效快照；整只撤回则把该轮组移出训练/留出集合。下一次模型必须由当前全部有效轮组重新全量拟合，系数与留出误差和手工过滤、替换后轮组再执行 `analyze` 的结果一致。
+
+领域协调器位于 `backend/src/domain/training_archive.py`，核心入口为 `WheelTrainingLedger`：
+
+- `archive_training_points()` 写入冷归档端口并关闭原始测点回读；`read_raw_points()`/`read_archive()` 抛出 `ArchivedReadError`。
+- `correct_wheel(wheel_id, rows, idempotency_key=...)` 整只替换；`withdraw_wheel(wheel_id, idempotency_key=...)` 整只撤回。幂等键重试返回首次回执，不再次推进轮组版本或数据版本。
+- 更正只在同一把锁内完成版本推进；两个不同轮组的并发更正会串行提交且都进入最新有效轮组集合。
+- `prepare_training()` 返回带 `data_version` 和训练令牌的票根；旧票根晚完成时，`complete_training()` 返回 `status='stale'`，不能覆盖新模型。
+- 系数与留出误差可分阶段提交。留出对照未全部算齐前，`read_model()`/`current()` 始终返回上一次完整发布的系数、留出误差和指标；齐套后才原子切换到新版本。
+- `retrain()` 是上述流程的同步门面，默认调用 `full_retrain(latest_rows(), settings)`，也可注入训练器用于并发或故障重试验收。
+
 ## 待测峰与签核
 
 1. 待测点先套用冻结傅里叶校正。每次扫描再单独对校正结果拟合一条周期曲线，岭惩罚固定为 `0.025`，阶数至多为 `floor((测点数 − 1) / 2)` 及配置阶数中的较小值。以 0.5° 为步长遍历整圈，取最大绝对幅度对应的相位，保留有符号峰值。绝对幅度同值时取较小角度。

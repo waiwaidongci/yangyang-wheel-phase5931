@@ -8,11 +8,17 @@ from .regression import calibration_features, fit_ridge
 from .reports import coefficient_table, comparison_table, holdout_table, proposal_table
 from .settings import SPEC, parse_settings
 
-__all__ = ['SPEC', 'demo_rows', 'normalize_rows', 'analyze']
+__all__ = ['SPEC', 'demo_rows', 'normalize_rows', 'build_analysis', 'analyze']
 
 
-def analyze(rows: list[dict], settings: dict) -> dict:
-    options = parse_settings(settings)
+def build_analysis(rows: list[dict], settings: dict | None = None) -> tuple[dict, dict]:
+    """Run the full analysis and also return the fitted domain objects.
+
+    The public :func:`analyze` result stays JSON-shaped; callers which need
+    full-precision coefficients (for example the archived-wheel retraining
+    coordinator) can reuse the exact same fit through this helper.
+    """
+    options = parse_settings(settings or {})
     harmonics = options['harmonics']
     ordered = sorted(normalize_rows(rows), key=lambda row: row['id'])
     train = [row for row in ordered if row['split'] == 'train']
@@ -42,7 +48,7 @@ def analyze(rows: list[dict], settings: dict) -> dict:
         warnings.append('部分待测轮组使用历史未见挡位，复测时需核对支架设定。')
     if not pending:
         warnings.append('本次台账未包含待测扫描。')
-    return {
+    result = {
         'summary': (f'用 {train_wheels} 个历史轮组的 {len(train)} 个测点拟合校正。'
                     f'在 {overall["wheels"]} 个独立轮组的 {len(holdout)} 个测点对照傅里叶与裸角度模型。'
                     f'{len(proposals)} 次待测扫描中有 {priority_count} 次须优先复测或先补扫。'),
@@ -54,3 +60,23 @@ def analyze(rows: list[dict], settings: dict) -> dict:
                    coefficient_table(fourier, bare, options)],
         'warnings': warnings,
     }
+    parts = {
+        'options': options, 'train': train, 'holdout': holdout, 'pending': pending,
+        'fourier': fourier, 'bare': bare, 'evaluated': evaluated, 'diagnostics': diagnostics,
+        'proposals': proposals, 'trained_fixtures': trained_fixtures,
+    }
+    return result, parts
+
+
+def analyze(rows: list[dict], settings: dict | None = None) -> dict:
+    return build_analysis(rows, settings)[0]
+
+
+def __getattr__(name: str):
+    """Lazy compatibility exports for the archived-wheel coordinator."""
+    if name.startswith('__'):
+        raise AttributeError(name)
+    from importlib import import_module
+
+    training_archive = import_module(__package__ + '.training_archive')
+    return getattr(training_archive, name)
